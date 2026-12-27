@@ -87,6 +87,8 @@ optuna_studies/
 .env
 .env.*
 !.env.example
+!data/Telco_customer_churn.csv
+!data/Telco_customer_churn.xlsx
 *.env
 secrets.yaml
 secrets.json

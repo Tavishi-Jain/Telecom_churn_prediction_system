@@ -6,7 +6,6 @@ Features
 - Lifespan context manager for model loading / teardown
 - CORS middleware
 - Custom request-logging middleware
-- SlowAPI rate limiting (100 req/min per IP)
 - Pydantic v2 request/response validation
 - Structured JSON logging
 - Single and batch prediction endpoints
@@ -16,7 +15,6 @@ Features
 
 
 import json
-import math
 import os
 import time
 from contextlib import asynccontextmanager
@@ -31,10 +29,6 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.util import get_remote_address
-
 from logger import configure_logging
 from models import (
     BatchInput,
@@ -58,12 +52,25 @@ METADATA_PATH = Path(os.getenv("METADATA_PATH", PARENT_DIR / "model_metadata.jso
 RATE_LIMIT = os.getenv("RATE_LIMIT", "100/minute")
 
 FEATURE_ORDER = [
-    "telecom_partner", "gender", "age", "num_dependents", "estimated_salary",
-    "calls_made", "sms_sent", "data_used", "tenure_months",
-    "calls_per_month", "data_per_month", "sms_per_month",
-    "data_per_call", "sms_to_call_ratio", "age_x_dependents",
-    "estimated_salary_log", "usage_score", "is_low_engagement",
-    "low_usage_high_tenure",
+    "Gender",
+    "Senior Citizen",
+    "Partner",
+    "Dependents",
+    "Phone Service",
+    "Multiple Lines",
+    "Internet Service",
+    "Online Security",
+    "Online Backup",
+    "Device Protection",
+    "Tech Support",
+    "Streaming TV",
+    "Streaming Movies",
+    "Contract",
+    "Paperless Billing",
+    "Payment Method",
+    "Tenure Months",
+    "Monthly Charges",
+    "Total Charges",
 ]
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -83,12 +90,6 @@ _state: dict[str, Any] = {
 # ──────────────────────────────────────────────────────────────────────────────
 
 logger = configure_logging("churn_api")
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Rate limiter
-# ──────────────────────────────────────────────────────────────────────────────
-
-limiter = Limiter(key_func=get_remote_address, default_limits=[RATE_LIMIT])
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Lifespan
@@ -134,8 +135,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Telecom Churn Prediction API",
     description=(
-        "Production-grade REST API for predicting customer churn in Indian telecom. "
-        "Powered by a tuned LightGBM pipeline trained on 243 K customers."
+        "Demonstration REST API for the IBM Telco Customer Churn sample. "
+        "Predictions are not claims about live subscribers or a 30-day horizon."
     ),
     version="1.0.0",
     docs_url="/docs",
@@ -143,14 +144,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Rate-limit error handler
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-
 # CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:8501").split(","),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -197,20 +194,10 @@ def _recommendation(prob: float, risk: str) -> str:
     mapping = {
         "LOW": "No immediate action required. Monitor quarterly.",
         "MEDIUM": "Send a personalised retention offer and review plan suitability.",
-        "HIGH": "Immediate outreach recommended — escalate to retention team.",
+        "HIGH": "Immediate outreach recommended; escalate to the retention team.",
         "CRITICAL": "Priority intervention: offer a loyalty discount or premium plan upgrade.",
     }
     return mapping[risk]
-
-
-def _confidence_interval(prob: float, n: int = 1000) -> dict[str, float]:
-    """95 % Wald interval, clipped to [0, 1]."""
-    z = 1.96
-    margin = z * math.sqrt(prob * (1 - prob) / n)
-    return {
-        "lower": round(max(0.0, prob - margin), 4),
-        "upper": round(min(1.0, prob + margin), 4),
-    }
 
 
 def _now_iso() -> str:
@@ -218,8 +205,7 @@ def _now_iso() -> str:
 
 
 def _customer_to_df(customer: CustomerInput) -> pd.DataFrame:
-    row = customer.model_dump()
-    return pd.DataFrame([row], columns=FEATURE_ORDER)[FEATURE_ORDER]
+    return pd.DataFrame([customer.feature_row()], columns=FEATURE_ORDER)[FEATURE_ORDER]
 
 
 def _predict_single(customer: CustomerInput, idx: int = 0) -> ChurnResponse:
@@ -237,7 +223,6 @@ def _predict_single(customer: CustomerInput, idx: int = 0) -> ChurnResponse:
         churn_probability=round(prob, 6),
         churn_prediction=churn,
         risk_level=risk,
-        confidence_interval=_confidence_interval(prob),
         recommendation=_recommendation(prob, risk),
         model_version=version,
         threshold_used=threshold,
@@ -246,50 +231,8 @@ def _predict_single(customer: CustomerInput, idx: int = 0) -> ChurnResponse:
 
 
 def _compute_derived_features(raw: PredictRawInput) -> CustomerInput:
-    """Auto-compute all engineered features from a PredictRawInput."""
-    reg_date = datetime.strptime(raw.date_of_registration, "%Y-%m-%d")
-    now = datetime.now()
-    tenure_months = max(1, (now.year - reg_date.year) * 12 + (now.month - reg_date.month))
-
-    calls = max(raw.calls_made, 0)
-    sms = max(raw.sms_sent, 0)
-    data = max(raw.data_used, 0)
-    t = max(tenure_months, 1)
-
-    calls_per_month = round(calls / t, 4)
-    data_per_month = round(data / t, 4)
-    sms_per_month = round(sms / t, 4)
-    data_per_call = round(data / calls, 4) if calls > 0 else 0.0
-    sms_to_call_ratio = round(sms / calls, 4) if calls > 0 else 0.0
-    age_x_dependents = raw.age * raw.num_dependents
-    estimated_salary_log = round(math.log1p(raw.estimated_salary), 6)
-
-    total = calls + sms + data / 1000
-    usage_score = round(total / t, 4) if t > 0 else 0.0
-    is_low_engagement = int(usage_score < 1.0)
-    low_usage_high_tenure = int(is_low_engagement == 1 and tenure_months > 24)
-
-    return CustomerInput(
-        telecom_partner=raw.telecom_partner,
-        gender=raw.gender,
-        age=raw.age,
-        num_dependents=raw.num_dependents,
-        estimated_salary=raw.estimated_salary,
-        calls_made=calls,
-        sms_sent=sms,
-        data_used=data,
-        tenure_months=tenure_months,
-        calls_per_month=calls_per_month,
-        data_per_month=data_per_month,
-        sms_per_month=sms_per_month,
-        data_per_call=data_per_call,
-        sms_to_call_ratio=sms_to_call_ratio,
-        age_x_dependents=age_x_dependents,
-        estimated_salary_log=estimated_salary_log,
-        usage_score=usage_score,
-        is_low_engagement=is_low_engagement,
-        low_usage_high_tenure=low_usage_high_tenure,
-    )
+    """Raw and engineered endpoints now share the identical canonical input."""
+    return raw
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Endpoints
@@ -317,7 +260,6 @@ async def root():
     tags=["General"],
     response_model=HealthResponse,
 )
-@limiter.limit("200/minute")
 async def health(request: Request):
     """Liveness / readiness probe."""
     model_loaded = _state["pipeline"] is not None
@@ -341,7 +283,6 @@ async def health(request: Request):
     tags=["Model"],
     response_model=ModelInfoResponse,
 )
-@limiter.limit("60/minute")
 async def model_info(request: Request):
     """Return metadata about the loaded model."""
     meta = _state["metadata"]
@@ -351,9 +292,9 @@ async def model_info(request: Request):
             detail="model_metadata.json not available",
         )
     return ModelInfoResponse(
-        model_name=meta.get("model_name", "LightGBM Churn Classifier"),
-        model_version=meta.get("model_version", "1.0.0"),
-        framework=meta.get("framework", "LightGBM"),
+        model_name=meta.get("model_name", "Telco Churn Classifier"),
+        model_version=meta.get("model_version", "unknown"),
+        framework=meta.get("framework", "scikit-learn"),
         optimal_threshold=meta.get("optimal_threshold", 0.28),
         features=meta.get("features", FEATURE_ORDER),
         feature_importance=meta.get("feature_importance", {}),
@@ -370,13 +311,12 @@ async def model_info(request: Request):
     response_model=ChurnResponse,
     status_code=status.HTTP_200_OK,
 )
-@limiter.limit(RATE_LIMIT)
 async def predict(request: Request, customer: CustomerInput):
     """
     Predict churn probability for a single customer.
 
-    All 19 features must be provided. Use `/predict/raw` if you only have
-    demographic and raw usage data and want the API to compute derived features.
+    All 19 canonical IBM Telco features must be provided. `/predict/raw`
+    accepts the same schema and does not perform a second interpretation.
     """
     if _state["pipeline"] is None:
         raise HTTPException(
@@ -409,11 +349,9 @@ async def predict(request: Request, customer: CustomerInput):
     response_model=ChurnResponse,
     status_code=status.HTTP_200_OK,
 )
-@limiter.limit(RATE_LIMIT)
 async def predict_raw(request: Request, raw: PredictRawInput):
     """
-    Accept simplified raw inputs (demographic + raw usage + date_of_registration).
-    The API computes tenure_months and all engineered features automatically.
+    Accept the same canonical IBM Telco feature contract as `/predict`.
     """
     if _state["pipeline"] is None:
         raise HTTPException(
@@ -445,7 +383,6 @@ async def predict_raw(request: Request, raw: PredictRawInput):
     response_model=BatchResponse,
     status_code=status.HTTP_200_OK,
 )
-@limiter.limit("20/minute")
 async def predict_batch(request: Request, batch: BatchInput):
     """
     Run predictions on up to 1 000 customers in a single call.
@@ -461,7 +398,7 @@ async def predict_batch(request: Request, batch: BatchInput):
         threshold = _state["threshold"]
         version = _state["model_version"]
 
-        rows = [c.model_dump() for c in batch.customers]
+        rows = [c.feature_row() for c in batch.customers]
         df = pd.DataFrame(rows, columns=FEATURE_ORDER)[FEATURE_ORDER]
         probs = pipeline.predict_proba(df)[:, 1]
 
@@ -476,7 +413,6 @@ async def predict_batch(request: Request, batch: BatchInput):
                     churn_probability=round(prob_f, 6),
                     churn_prediction=churn,
                     risk_level=risk,
-                    confidence_interval=_confidence_interval(prob_f),
                     recommendation=_recommendation(prob_f, risk),
                     model_version=version,
                     threshold_used=threshold,

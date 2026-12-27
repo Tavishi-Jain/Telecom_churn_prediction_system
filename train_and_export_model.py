@@ -1,159 +1,242 @@
-"""
-Train and export the telecom churn model pipeline.
+"""Train and export the IBM Telco churn model with a held-out test set."""
 
-Runs the full notebook end-to-end (EDA -> feature engineering -> balancing
-experiment -> model bake-off -> Optuna tuning -> final evaluation), then
-saves the fitted pipeline and a metadata file that reflects the metrics
-actually computed in that run.
+from __future__ import annotations
 
-Requires: etl/data/telecom_churn.csv (not committed to git; place your
-raw dataset there before running).
-"""
-
+import hashlib
 import json
-import re
-import sys
-import os
-import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
 
-NOTEBOOK_PATH = "telecom_churn_analysis.ipynb"
-RUN_SCRIPT_PATH = "run_notebook.py"
-OUTPUT_LOG_PATH = "notebook_execution_output.txt"
-MODEL_OUTPUT_PATH = os.path.join("app", "telecom_churn_pipeline.joblib")
-METADATA_OUTPUT_PATH = "model_metadata.json"
-
-# Appended to the end of the extracted notebook code. Everything here runs
-# in the SAME process/namespace as the executed notebook cells, so it can
-# see df, final_pipeline, X_train, X_test, y_test, y_pred, y_prob, study,
-# best_params, feature_cols, categorical_cols, numerical_cols, preprocessor
-# -- all defined earlier in the notebook. This is the step that was
-# previously missing entirely: nothing in the original notebook or driver
-# script ever called joblib.dump() or wrote model_metadata.json.
-EXPORT_BLOCK = '''
-
-# ==========================================
-# Export block (appended by train_and_export_model.py)
-# ==========================================
-import joblib as _joblib
-import json as _json
-import os as _os
-from datetime import datetime as _datetime
+import joblib
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
-    accuracy_score as _accuracy_score,
-    precision_score as _precision_score,
-    recall_score as _recall_score,
-    f1_score as _f1_score,
-    roc_auc_score as _roc_auc_score,
+    accuracy_score,
+    average_precision_score,
+    brier_score_loss,
+    confusion_matrix,
+    f1_score,
+    precision_recall_curve,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
+from sklearn.model_selection import (
+    StratifiedKFold,
+    cross_validate,
+    train_test_split,
+)
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+from telecom_features import (
+    CATEGORICAL_FEATURES,
+    NUMERIC_FEATURES,
+    TARGET_COLUMN,
+    load_dataset,
+    prepare_features,
 )
 
-_os.makedirs("app", exist_ok=True)
 
-# 1. Save the fitted pipeline (preprocessor + sampler + tuned classifier)
-_joblib.dump(final_pipeline, r"''' + MODEL_OUTPUT_PATH + '''")
-
-# 2. Recompute metrics fresh, from the actual fitted pipeline on the actual
-#    held-out test set, instead of hand-typing numbers into a JSON file.
-_test_metrics = {
-    "accuracy": round(_accuracy_score(y_test, y_pred), 4),
-    "f1_score_churn": round(_f1_score(y_test, y_pred, pos_label=1), 4),
-    "precision_churn": round(_precision_score(y_test, y_pred, pos_label=1, zero_division=0), 4),
-    "recall_churn": round(_recall_score(y_test, y_pred, pos_label=1, zero_division=0), 4),
-    "roc_auc": round(_roc_auc_score(y_test, y_prob), 4),
-}
-
-_metadata = {
-    "model_name": "LightGBM Telecom Churn Classifier",
-    "model_version": "1.0.0",
-    "model_file": "telecom_churn_pipeline.joblib",
-    "created_at": _datetime.now().strftime("%Y-%m-%d"),
-    "framework": "LightGBM",
-    "optimal_threshold": 0.5,
-    "threshold_metric": "default (0.5) -- re-tune on this run's PR curve before deploying",
-    "dataset": {
-        "total_samples": int(len(df)),
-        "train_samples": int(len(X_train)),
-        "test_samples": int(len(X_test)),
-        "churn_rate": round(float(df["churn"].mean()), 4),
-        "retained_count": int((df["churn"] == 0).sum()),
-        "churned_count": int((df["churn"] == 1).sum()),
-    },
-    "hyperparameters": best_params,
-    "test_metrics": _test_metrics,
-    "features": list(feature_cols),
-    "telecom_partners": sorted(df["telecom_partner"].unique().tolist()),
-    "genders": sorted(df["gender"].unique().tolist()),
-    "description": (
-        "LightGBM pipeline trained on Indian telecom customer churn dataset. "
-        "Metadata generated automatically from this training run -- "
-        "test_metrics reflect the actual held-out performance of the "
-        "model_file saved alongside this JSON."
-    ),
-}
-
-with open(r"''' + METADATA_OUTPUT_PATH + '''", "w", encoding="utf-8") as _f:
-    _json.dump(_metadata, _f, indent=2)
-
-print("[SUCCESS] Model exported to " + r"''' + MODEL_OUTPUT_PATH + '''")
-print("[SUCCESS] Metadata written to " + r"''' + METADATA_OUTPUT_PATH + '''")
-print("[REAL TEST METRICS]", _test_metrics)
-'''
+SEED = 42
+DATA_PATH = Path("data/Telco_customer_churn.csv")
+MODEL_PATH = Path("app/telecom_churn_pipeline.joblib")
+METADATA_PATH = Path("model_metadata.json")
 
 
-def run_notebook_code():
-    if not os.path.exists(NOTEBOOK_PATH):
-        print(f"[ERROR] Notebook not found at '{NOTEBOOK_PATH}'. "
-              f"Check the filename -- it must match exactly (no double extension).")
-        sys.exit(1)
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    with open(NOTEBOOK_PATH, "r", encoding="utf-8") as f:
-        nb = json.load(f)
 
-    code_cells = []
-    for cell in nb.get("cells", []):
-        if cell.get("cell_type") == "code":
-            code_cells.append("".join(cell.get("source", [])))
+def choose_threshold(y_true: pd.Series, probabilities: pd.Series | list[float] | object) -> tuple[float, float]:
+    precision, recall, thresholds = precision_recall_curve(y_true, probabilities)
+    candidates: list[tuple[float, float]] = []
+    for threshold in thresholds:
+        predictions = (probabilities >= threshold).astype(int)
+        candidates.append((f1_score(y_true, predictions), float(threshold)))
+    return max(candidates, key=lambda item: item[0])
 
-    # Combine code cells into a single execution block
-    full_code = "\n\n# ==========================================\n\n".join(code_cells)
 
-    # Force Agg backend to prevent figure popups blocking execution
-    full_code = "import matplotlib\nmatplotlib.use('Agg')\n" + full_code
+def main() -> None:
+    df = load_dataset(DATA_PATH)
+    X, y = prepare_features(df)
 
-    # Append the export block so the run actually produces artifacts
-    full_code = full_code + EXPORT_BLOCK
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=0.20,
+        random_state=SEED,
+        stratify=y,
+    )
+    X_train, X_validation, y_train, y_validation = train_test_split(
+        X_train,
+        y_train,
+        test_size=0.25,
+        random_state=SEED,
+        stratify=y_train,
+    )
 
-    # Save code to run_notebook.py
-    with open(RUN_SCRIPT_PATH, "w", encoding="utf-8") as f:
-        f.write(full_code)
+    numeric = Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+    ])
+    categorical = Pipeline([
+        ("imputer", SimpleImputer(strategy="most_frequent")),
+        ("encoder", OneHotEncoder(handle_unknown="ignore")),
+    ])
+    preprocessor = ColumnTransformer([
+        ("numeric", numeric, NUMERIC_FEATURES),
+        ("categorical", categorical, CATEGORICAL_FEATURES),
+    ])
 
-    print("Code extracted. Running execution of the full notebook code...")
+    candidates = [
+        (
+            "logistic_regression",
+            Pipeline([
+                ("preprocessor", preprocessor),
+                ("classifier", LogisticRegression(
+                    class_weight="balanced",
+                    max_iter=2000,
+                    random_state=SEED,
+                )),
+            ]),
+        ),
+        (
+            "logistic_regression_unweighted",
+            Pipeline([
+                ("preprocessor", preprocessor),
+                ("classifier", LogisticRegression(
+                    max_iter=2000,
+                    random_state=SEED,
+                )),
+            ]),
+        ),
+    ]
 
-    result = subprocess.run(
-        [sys.executable, RUN_SCRIPT_PATH],
-        capture_output=True,
-        text=True,
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=SEED)
+    selection = {}
+    for name, candidate in candidates:
+        scores = cross_validate(
+            candidate,
+            X_train,
+            y_train,
+            cv=cv,
+            scoring={
+                "roc_auc": "roc_auc",
+                "average_precision": "average_precision",
+                "f1": "f1",
+            },
+            n_jobs=-1,
+        )
+        selection[name] = {
+            "roc_auc": {
+                "mean": round(float(scores["test_roc_auc"].mean()), 6),
+                "std": round(float(scores["test_roc_auc"].std()), 6),
+            },
+            "average_precision": {
+                "mean": round(float(scores["test_average_precision"].mean()), 6),
+                "std": round(float(scores["test_average_precision"].std()), 6),
+            },
+            "f1": {
+                "mean": round(float(scores["test_f1"].mean()), 6),
+                "std": round(float(scores["test_f1"].std()), 6),
+            },
+        }
+
+    best_name = max(
+        candidates,
+        key=lambda item: selection[item[0]]["average_precision"]["mean"],
+    )[0]
+    best_pipeline = dict(candidates)[best_name]
+
+    best_pipeline.fit(X_train, y_train)
+    validation_probabilities = best_pipeline.predict_proba(X_validation)[:, 1]
+    validation_f1, optimal_threshold = choose_threshold(
+        y_validation,
+        validation_probabilities,
+    )
+
+    best_pipeline.fit(
+        pd.concat([X_train, X_validation], axis=0),
+        pd.concat([y_train, y_validation], axis=0),
+    )
+    test_probabilities = best_pipeline.predict_proba(X_test)[:, 1]
+    test_predictions = (test_probabilities >= optimal_threshold).astype(int)
+
+    test_metrics = {
+        "accuracy": round(float(accuracy_score(y_test, test_predictions)), 6),
+        "precision_churn": round(float(precision_score(y_test, test_predictions, pos_label=1, zero_division=0)), 6),
+        "recall_churn": round(float(recall_score(y_test, test_predictions, pos_label=1, zero_division=0)), 6),
+        "f1_score_churn": round(float(f1_score(y_test, test_predictions, pos_label=1, zero_division=0)), 6),
+        "roc_auc": round(float(roc_auc_score(y_test, test_probabilities)), 6),
+        "pr_auc": round(float(average_precision_score(y_test, test_probabilities)), 6),
+        "brier_score": round(float(brier_score_loss(y_test, test_probabilities)), 6),
+        "confusion_matrix": {
+            "labels": [0, 1],
+            "matrix": confusion_matrix(y_test, test_predictions, labels=[0, 1]).tolist(),
+        },
+    }
+
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(best_pipeline, MODEL_PATH)
+
+    metadata = {
+        "model_name": "IBM Telco Logistic Churn Classifier",
+        "model_version": "2.0.0",
+        "model_file": str(MODEL_PATH).replace("\\", "/"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "framework": "scikit-learn",
+        "selected_model": best_name,
+        "model_selection": selection,
+        "optimal_threshold": round(optimal_threshold, 6),
+        "threshold_metric": "maximum validation F1",
+        "validation_f1": round(validation_f1, 6),
+        "dataset": {
+            "source": "IBM Telco Customer Churn base sample",
+            "path": str(DATA_PATH).replace("\\", "/"),
+            "sha256": file_sha256(DATA_PATH),
+            "total_samples": int(len(df)),
+            "train_samples": int(len(X_train)),
+            "validation_samples": int(len(X_validation)),
+            "test_samples": int(len(X_test)),
+            "churn_rate": round(float(y.mean()), 6),
+            "retained_count": int((y == 0).sum()),
+            "churned_count": int((y == 1).sum()),
+        },
+        "target": {
+            "column": TARGET_COLUMN,
+            "positive_class": 1,
+            "definition": "Customer left the company during the fiscal quarter represented by the IBM sample.",
+        },
+        "features": CATEGORICAL_FEATURES + NUMERIC_FEATURES,
+        "categorical_features": CATEGORICAL_FEATURES,
+        "numeric_features": NUMERIC_FEATURES,
+        "excluded_leakage_columns": [
+            "Churn Label",
+            "Churn Score",
+            "Churn Score Category",
+            "CLTV",
+            "CLTV Category",
+            "Churn Category",
+            "Churn Reason",
+        ],
+        "test_metrics": test_metrics,
+        "limitations": [
+            "The sample is a cross-sectional/quarter snapshot; exact observation and forecast horizons are not documented.",
+            "The dataset may not represent a current or real-world live operator population.",
+            "Test metrics describe this public sample only.",
+            "No claim of 30-day prediction is made.",
+        ],
+    }
+    METADATA_PATH.write_text(
+        json.dumps(metadata, indent=2) + "\n",
         encoding="utf-8",
     )
 
-    with open(OUTPUT_LOG_PATH, "w", encoding="utf-8") as out:
-        out.write("=== STDOUT ===\n")
-        out.write(result.stdout)
-        out.write("\n=== STDERR ===\n")
-        out.write(result.stderr)
-
-    print("Execution complete. Output saved to " + OUTPUT_LOG_PATH)
-    print(result.stdout[-1500:])  # Print the end of stdout
-
-    if result.returncode != 0:
-        print(f"Error occurred. Exit code: {result.returncode}")
-        print(result.stderr[-1500:])
-        sys.exit(result.returncode)
-
-    if not os.path.exists(MODEL_OUTPUT_PATH) or not os.path.exists(METADATA_OUTPUT_PATH):
-        print("[ERROR] Run finished but expected output files were not created. "
-              "Check " + OUTPUT_LOG_PATH + " for details.")
-        sys.exit(1)
+    print(json.dumps(metadata, indent=2))
 
 
 if __name__ == "__main__":
-    run_notebook_code()
+    main()

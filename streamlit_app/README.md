@@ -1,4 +1,4 @@
-# Telecom Churn Prediction — Streamlit App
+# IBM Telco Churn — Streamlit App
 
 ## Quick Start
 
@@ -11,10 +11,10 @@ streamlit run app.py
 Open your browser at: `http://localhost:8501`
 
 ## Features
-- **Single Prediction**: Enter customer details and get instant churn probability
-- **Batch Prediction**: Upload a CSV file and get predictions for all customers  
-- **Model Insights**: View model performance metrics and feature importances
-- **Auto-compute**: Derived features (tenure, ratios, usage_score) computed automatically
+- Enter the 19 canonical IBM sample features.
+- Call the FastAPI service or fall back to the local serialized pipeline.
+- Display probability, predicted class and threshold.
+- No fabricated SHAP explanation or hardcoded model score is shown.
 
 ## Usage
 

@@ -1,5 +1,3 @@
-version: "3.9"
-
 # ──────────────────────────────────────────────────────────────────────────────
 # Shared network
 # ──────────────────────────────────────────────────────────────────────────────
@@ -11,7 +9,6 @@ networks:
 # Shared volumes
 # ──────────────────────────────────────────────────────────────────────────────
 volumes:
-  redis_data:
   api_logs:
 
 services:
@@ -33,7 +30,6 @@ services:
       - WORKERS=2
       - MODEL_PATH=/models/telecom_churn_pipeline.joblib
       - METADATA_PATH=/models/model_metadata.json
-      - REDIS_URL=redis://redis:6379
       - LOG_LEVEL=INFO
       - LOG_JSON_CONSOLE=true
       - CORS_ORIGINS=http://localhost:8501,http://streamlit:8501
@@ -46,9 +42,6 @@ services:
         target: /models
         read_only: true
       - api_logs:/app/logs
-    depends_on:
-      redis:
-        condition: service_healthy
     networks:
       - churn_net
     healthcheck:
@@ -58,22 +51,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
-
-  # ── Redis (rate-limit backing store) ──────────────────────────────────────
-  redis:
-    image: redis:7.2-alpine
-    container_name: churn_redis
-    restart: unless-stopped
-    command: redis-server --save 60 1 --loglevel warning
-    volumes:
-      - redis_data:/data
-    networks:
-      - churn_net
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
 
   # ── Nginx reverse proxy ────────────────────────────────────────────────────
   nginx:

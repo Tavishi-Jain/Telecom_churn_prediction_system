@@ -61,7 +61,7 @@ Copy-Item .env.example .env
 ```
 
 Generate a private API key with
-`python -c "import secrets; print(secrets.token_urlsafe(32))"` and put the
+`python -c "import secrets; print(secrets.token_urlsafe())"` and put the
 result in the root `.env` as `API_KEY=...`. Do not commit `.env`; `.env` is
 ignored by Git. The API fails closed for protected routes until a key is
 configured. `GET /` and `GET /health` remain available for service checks.

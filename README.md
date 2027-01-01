@@ -1,5 +1,8 @@
 # Telecom Churn Prediction
 
+See the [project report](docs/PROJECT_REPORT.md) for scope, architecture,
+data, design decisions, verification, limitations, and next steps.
+
 ## Problem
 
 This project demonstrates binary churn classification on IBM's public Telco

@@ -5,6 +5,7 @@ import sys
 
 import joblib
 import pandas as pd
+import sklearn
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -52,6 +53,7 @@ class ModelReproducibilityTests(unittest.TestCase):
             (ROOT / "model_metadata.json").read_text(encoding="utf-8")
         )
 
+        self.assertEqual(metadata["scikit_learn_version"], sklearn.__version__)
         probabilities = pipeline.predict_proba(X.iloc[:20])[:, 1]
         predictions = pipeline.predict(X.iloc[:20])
 
@@ -168,7 +170,7 @@ class ModelReproducibilityTests(unittest.TestCase):
             CustomerInput(**payload)
 
     def test_ibm_etl_adapter_rejects_duplicates_and_invalid_target(self):
-        sys.path.insert(0, str(ROOT / "etl"))
+        sys.path.insert(0, str(ROOT / "legacy" / "etl"))
         from etl.ibm_adapter import normalize_ibm_csv
 
         df = load_dataset(ROOT / "data" / "Telco_customer_churn.csv").iloc[:20].copy()

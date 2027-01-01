@@ -14,19 +14,30 @@ Features
 
 
 
+import hmac
 import json
 import os
+import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+BASE_DIR = Path(__file__).resolve().parent
+PARENT_DIR = BASE_DIR.parent
+if str(PARENT_DIR) not in sys.path:
+    sys.path.insert(0, str(PARENT_DIR))
+
+from dotenv import load_dotenv
+
+load_dotenv(PARENT_DIR / ".env")
+
 import joblib
 import numpy as np
 import pandas as pd
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from logger import configure_logging
@@ -39,39 +50,15 @@ from models import (
     ModelInfoResponse,
     PredictRawInput,
 )
+from telecom_features import FEATURE_COLUMNS
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Configuration
 # ──────────────────────────────────────────────────────────────────────────────
 
-BASE_DIR = Path(__file__).resolve().parent
-PARENT_DIR = BASE_DIR.parent
-
 MODEL_PATH = BASE_DIR / "telecom_churn_pipeline.joblib"
 METADATA_PATH = Path(os.getenv("METADATA_PATH", PARENT_DIR / "model_metadata.json"))
 RATE_LIMIT = os.getenv("RATE_LIMIT", "100/minute")
-
-FEATURE_ORDER = [
-    "Gender",
-    "Senior Citizen",
-    "Partner",
-    "Dependents",
-    "Phone Service",
-    "Multiple Lines",
-    "Internet Service",
-    "Online Security",
-    "Online Backup",
-    "Device Protection",
-    "Tech Support",
-    "Streaming TV",
-    "Streaming Movies",
-    "Contract",
-    "Paperless Billing",
-    "Payment Method",
-    "Tenure Months",
-    "Monthly Charges",
-    "Total Charges",
-]
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Global state (populated during lifespan)
@@ -204,8 +191,25 @@ def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
 
 
+def require_api_key(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> None:
+    configured_key = os.getenv("API_KEY")
+    if not configured_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="API key is not configured",
+        )
+    if not x_api_key or not hmac.compare_digest(x_api_key, configured_key):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+
+
 def _customer_to_df(customer: CustomerInput) -> pd.DataFrame:
-    return pd.DataFrame([customer.feature_row()], columns=FEATURE_ORDER)[FEATURE_ORDER]
+    return pd.DataFrame([customer.feature_row()], columns=FEATURE_COLUMNS)[FEATURE_COLUMNS]
 
 
 def _predict_single(customer: CustomerInput, idx: int = 0) -> ChurnResponse:
@@ -282,6 +286,7 @@ async def health(request: Request):
     summary="Model metadata",
     tags=["Model"],
     response_model=ModelInfoResponse,
+    dependencies=[Depends(require_api_key)],
 )
 async def model_info(request: Request):
     """Return metadata about the loaded model."""
@@ -296,7 +301,7 @@ async def model_info(request: Request):
         model_version=meta.get("model_version", "unknown"),
         framework=meta.get("framework", "scikit-learn"),
         optimal_threshold=meta.get("optimal_threshold", 0.28),
-        features=meta.get("features", FEATURE_ORDER),
+        features=meta.get("features", FEATURE_COLUMNS),
         feature_importance=meta.get("feature_importance", {}),
         dataset_info=meta.get("dataset", {}),
         test_metrics=meta.get("test_metrics", {}),
@@ -310,6 +315,7 @@ async def model_info(request: Request):
     tags=["Prediction"],
     response_model=ChurnResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_api_key)],
 )
 async def predict(request: Request, customer: CustomerInput):
     """
@@ -348,6 +354,7 @@ async def predict(request: Request, customer: CustomerInput):
     tags=["Prediction"],
     response_model=ChurnResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_api_key)],
 )
 async def predict_raw(request: Request, raw: PredictRawInput):
     """
@@ -382,6 +389,7 @@ async def predict_raw(request: Request, raw: PredictRawInput):
     tags=["Prediction"],
     response_model=BatchResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_api_key)],
 )
 async def predict_batch(request: Request, batch: BatchInput):
     """
@@ -399,7 +407,7 @@ async def predict_batch(request: Request, batch: BatchInput):
         version = _state["model_version"]
 
         rows = [c.feature_row() for c in batch.customers]
-        df = pd.DataFrame(rows, columns=FEATURE_ORDER)[FEATURE_ORDER]
+        df = pd.DataFrame(rows, columns=FEATURE_COLUMNS)[FEATURE_COLUMNS]
         probs = pipeline.predict_proba(df)[:, 1]
 
         predictions: list[ChurnResponse] = []

@@ -4,48 +4,35 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import joblib
 import pandas as pd
 import requests
 import streamlit as st
+from dotenv import load_dotenv
+from pydantic import ValidationError
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+APP_DIR = ROOT_DIR / "app"
+for import_path in (ROOT_DIR, APP_DIR):
+    if str(import_path) not in sys.path:
+        sys.path.insert(0, str(import_path))
+
+load_dotenv(ROOT_DIR / ".env")
+
+from models import CustomerInput
+from telecom_features import (
+    ALLOWED_CATEGORIES,
+    FEATURE_COLUMNS,
+    NO_INTERNET_SERVICE,
+    NO_PHONE_SERVICE,
+)
 
 API_URL = os.getenv("API_URL", "http://localhost:8000")
-
-FEATURES = [
-    "Gender",
-    "Senior Citizen",
-    "Partner",
-    "Dependents",
-    "Phone Service",
-    "Multiple Lines",
-    "Internet Service",
-    "Online Security",
-    "Online Backup",
-    "Device Protection",
-    "Tech Support",
-    "Streaming TV",
-    "Streaming Movies",
-    "Contract",
-    "Paperless Billing",
-    "Payment Method",
-    "Tenure Months",
-    "Monthly Charges",
-    "Total Charges",
-]
-
-YES_NO = ["Yes", "No"]
-PHONE_LINES = ["No", "Yes"]
-INTERNET = ["No", "DSL", "Fiber optic"]
-CONTRACTS = ["Month-to-month", "One year", "Two year"]
-PAYMENTS = [
-    "Electronic check",
-    "Mailed check",
-    "Bank transfer (automatic)",
-    "Credit card (automatic)",
-]
+API_KEY = os.getenv("API_KEY", "")
+FEATURES = FEATURE_COLUMNS
 
 st.set_page_config(page_title="Telco Churn Demo", layout="wide")
 st.title("Telco Customer Churn — Verified Demo")
@@ -66,23 +53,33 @@ with st.sidebar:
 
 col1, col2 = st.columns(2)
 with col1:
-    gender = st.selectbox("Gender", ["Female", "Male"])
-    senior = st.selectbox("Senior Citizen", YES_NO)
-    partner = st.selectbox("Partner", YES_NO)
-    dependents = st.selectbox("Dependents", YES_NO)
-    phone = st.selectbox("Phone Service", YES_NO)
-    multiple = st.selectbox("Multiple Lines", ["No", "Yes", "No phone service"])
-    internet = st.selectbox("Internet Service", INTERNET)
-    contract = st.selectbox("Contract", CONTRACTS)
+    gender = st.selectbox("Gender", ALLOWED_CATEGORIES["Gender"])
+    senior = st.selectbox("Senior Citizen", ALLOWED_CATEGORIES["Senior Citizen"])
+    partner = st.selectbox("Partner", ALLOWED_CATEGORIES["Partner"])
+    dependents = st.selectbox("Dependents", ALLOWED_CATEGORIES["Dependents"])
+    phone = st.selectbox("Phone Service", ALLOWED_CATEGORIES["Phone Service"])
+    multiple_options = [
+        value
+        for value in ALLOWED_CATEGORIES["Multiple Lines"]
+        if (value == NO_PHONE_SERVICE) == (phone == "No")
+    ]
+    multiple = st.selectbox("Multiple Lines", multiple_options)
+    internet = st.selectbox("Internet Service", ALLOWED_CATEGORIES["Internet Service"])
+    contract = st.selectbox("Contract", ALLOWED_CATEGORIES["Contract"])
 with col2:
-    security = st.selectbox("Online Security", ["No", "Yes", "No internet service"])
-    backup = st.selectbox("Online Backup", ["No", "Yes", "No internet service"])
-    protection = st.selectbox("Device Protection", ["No", "Yes", "No internet service"])
-    support = st.selectbox("Tech Support", ["No", "Yes", "No internet service"])
-    tv = st.selectbox("Streaming TV", ["No", "Yes", "No internet service"])
-    movies = st.selectbox("Streaming Movies", ["No", "Yes", "No internet service"])
-    paperless = st.selectbox("Paperless Billing", YES_NO)
-    payment = st.selectbox("Payment Method", PAYMENTS)
+    addon_options = [
+        value
+        for value in ALLOWED_CATEGORIES["Online Security"]
+        if (value == NO_INTERNET_SERVICE) == (internet == "No")
+    ]
+    security = st.selectbox("Online Security", addon_options)
+    backup = st.selectbox("Online Backup", addon_options)
+    protection = st.selectbox("Device Protection", addon_options)
+    support = st.selectbox("Tech Support", addon_options)
+    tv = st.selectbox("Streaming TV", addon_options)
+    movies = st.selectbox("Streaming Movies", addon_options)
+    paperless = st.selectbox("Paperless Billing", ALLOWED_CATEGORIES["Paperless Billing"])
+    payment = st.selectbox("Payment Method", ALLOWED_CATEGORIES["Payment Method"])
 
 col3, col4, col5 = st.columns(3)
 with col3:
@@ -115,11 +112,18 @@ features = {
 }
 
 if st.button("Predict"):
+    try:
+        features = CustomerInput(**features).feature_row()
+    except ValidationError as exc:
+        st.error(f"Invalid customer input: {exc}")
+        st.stop()
+
     if api_online:
         try:
             response = requests.post(
                 f"{API_URL}/predict",
                 json=features,
+                headers={"X-API-Key": API_KEY},
                 timeout=10,
             )
             response.raise_for_status()
@@ -128,7 +132,7 @@ if st.button("Predict"):
             st.error(f"API request failed: {exc}")
             st.stop()
     else:
-        model_path = Path(__file__).resolve().parent.parent / "app" / "telecom_churn_pipeline.joblib"
+        model_path = APP_DIR / "telecom_churn_pipeline.joblib"
         if not model_path.exists():
             st.error("Local model artifact is missing.")
             st.stop()

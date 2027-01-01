@@ -19,8 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy and install dependencies into a prefix we can copy later
-COPY requirements.txt .
-RUN pip install --prefix=/install -r requirements.txt
+COPY requirements.lock .
+RUN pip install --prefix=/install -r requirements.lock
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Stage 2 — Runtime
@@ -42,13 +42,14 @@ COPY --from=builder /install /usr/local
 RUN groupadd --gid 1001 appgroup \
     && useradd --uid 1001 --gid appgroup --shell /bin/bash --create-home appuser
 
-WORKDIR /app
+WORKDIR /workspace
 
-# Copy application source
-COPY --chown=appuser:appgroup . /app/
+# Copy the serving code, shared schema, model and its measured metadata.
+COPY --chown=appuser:appgroup telecom_features.py model_metadata.json ./
+COPY --chown=appuser:appgroup app/ ./app/
 
 # Create log directory
-RUN mkdir -p /app/logs && chown appuser:appgroup /app/logs
+RUN mkdir -p /workspace/app/logs && chown appuser:appgroup /workspace/app/logs
 
 # Switch to non-root
 USER appuser
@@ -62,5 +63,6 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     || exit 1
 
 # Start the server
+WORKDIR /workspace/app
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", \
      "--workers", "1", "--log-level", "info"]

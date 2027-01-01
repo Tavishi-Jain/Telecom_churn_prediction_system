@@ -16,32 +16,26 @@ services:
   # ── FastAPI application ────────────────────────────────────────────────────
   api:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: app/Dockerfile
       target: runner
     image: telecom-churn-api:1.0.0
     container_name: churn_api
     restart: unless-stopped
     env_file:
-      - .env.example            # swap to .env in production
+      - path: ../.env
+        required: false
     environment:
       - HOST=0.0.0.0
       - PORT=8000
-      - WORKERS=2
-      - MODEL_PATH=/models/telecom_churn_pipeline.joblib
-      - METADATA_PATH=/models/model_metadata.json
+      - WORKERS=1
       - LOG_LEVEL=INFO
       - LOG_JSON_CONSOLE=true
       - CORS_ORIGINS=http://localhost:8501,http://streamlit:8501
     ports:
       - "8000:8000"
     volumes:
-      # Mount the model and metadata from the parent directory (read-only)
-      - type: bind
-        source: ..
-        target: /models
-        read_only: true
-      - api_logs:/app/logs
+      - api_logs:/workspace/app/logs
     networks:
       - churn_net
     healthcheck:

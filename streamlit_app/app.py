@@ -11,6 +11,7 @@ import joblib
 import pandas as pd
 import requests
 import streamlit as st
+from dotenv import load_dotenv
 from pydantic import ValidationError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -18,6 +19,8 @@ APP_DIR = ROOT_DIR / "app"
 for import_path in (ROOT_DIR, APP_DIR):
     if str(import_path) not in sys.path:
         sys.path.insert(0, str(import_path))
+
+load_dotenv(ROOT_DIR / ".env")
 
 from models import CustomerInput
 from telecom_features import (
@@ -28,6 +31,7 @@ from telecom_features import (
 )
 
 API_URL = os.getenv("API_URL", "http://localhost:8000")
+API_KEY = os.getenv("API_KEY", "")
 FEATURES = FEATURE_COLUMNS
 
 st.set_page_config(page_title="Telco Churn Demo", layout="wide")
@@ -119,6 +123,7 @@ if st.button("Predict"):
             response = requests.post(
                 f"{API_URL}/predict",
                 json=features,
+                headers={"X-API-Key": API_KEY},
                 timeout=10,
             )
             response.raise_for_status()

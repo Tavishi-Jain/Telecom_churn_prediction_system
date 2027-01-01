@@ -23,7 +23,8 @@ services:
     container_name: churn_api
     restart: unless-stopped
     env_file:
-      - .env.example            # swap to .env in production
+      - path: ../.env
+        required: false
     environment:
       - HOST=0.0.0.0
       - PORT=8000

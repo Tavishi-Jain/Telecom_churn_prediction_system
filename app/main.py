@@ -14,6 +14,7 @@ Features
 
 
 
+import hmac
 import json
 import os
 import sys
@@ -28,11 +29,15 @@ PARENT_DIR = BASE_DIR.parent
 if str(PARENT_DIR) not in sys.path:
     sys.path.insert(0, str(PARENT_DIR))
 
+from dotenv import load_dotenv
+
+load_dotenv(PARENT_DIR / ".env")
+
 import joblib
 import numpy as np
 import pandas as pd
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from logger import configure_logging
@@ -186,6 +191,23 @@ def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
 
 
+def require_api_key(
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> None:
+    configured_key = os.getenv("API_KEY")
+    if not configured_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="API key is not configured",
+        )
+    if not x_api_key or not hmac.compare_digest(x_api_key, configured_key):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+
+
 def _customer_to_df(customer: CustomerInput) -> pd.DataFrame:
     return pd.DataFrame([customer.feature_row()], columns=FEATURE_COLUMNS)[FEATURE_COLUMNS]
 
@@ -264,6 +286,7 @@ async def health(request: Request):
     summary="Model metadata",
     tags=["Model"],
     response_model=ModelInfoResponse,
+    dependencies=[Depends(require_api_key)],
 )
 async def model_info(request: Request):
     """Return metadata about the loaded model."""
@@ -292,6 +315,7 @@ async def model_info(request: Request):
     tags=["Prediction"],
     response_model=ChurnResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_api_key)],
 )
 async def predict(request: Request, customer: CustomerInput):
     """
@@ -330,6 +354,7 @@ async def predict(request: Request, customer: CustomerInput):
     tags=["Prediction"],
     response_model=ChurnResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_api_key)],
 )
 async def predict_raw(request: Request, raw: PredictRawInput):
     """
@@ -364,6 +389,7 @@ async def predict_raw(request: Request, raw: PredictRawInput):
     tags=["Prediction"],
     response_model=BatchResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_api_key)],
 )
 async def predict_batch(request: Request, batch: BatchInput):
     """

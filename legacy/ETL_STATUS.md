@@ -2,7 +2,7 @@
 
 ## Legacy components
 
-The existing ETL and SQL scripts were designed for a 14-column synthetic-style schema:
+The existing ETL and SQL scripts were designed for a synthetic-style schema:
 
 - `customer_id`
 - `telecom_partner`

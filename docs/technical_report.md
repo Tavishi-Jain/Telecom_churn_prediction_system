@@ -68,7 +68,9 @@ Only balanced and unweighted logistic regression were compared.
 
 ## Serving
 
-FastAPI validates the 19 canonical fields, loads the pipeline and applies the persisted threshold.
+FastAPI validates the 19 canonical fields, loads the pipeline and applies the
+persisted threshold. `GET /model/info` and prediction endpoints require
+`X-API-Key`; root and health checks remain public.
 
 No Wald confidence intervals or SHAP claims are made.
 

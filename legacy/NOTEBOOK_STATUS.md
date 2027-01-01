@@ -1,6 +1,6 @@
 # Notebook Status
 
-`telecom_churn_analysis.ipynb` is historical exploratory work for an older synthetic 14-column dataset.
+`notebooks/telecom_churn_analysis.ipynb` is historical exploratory work for an older synthetic 14-column dataset.
 
 It must not be presented as evidence for the current IBM Telco model. It contains the obsolete:
 

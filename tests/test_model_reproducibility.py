@@ -170,7 +170,7 @@ class ModelReproducibilityTests(unittest.TestCase):
             CustomerInput(**payload)
 
     def test_ibm_etl_adapter_rejects_duplicates_and_invalid_target(self):
-        sys.path.insert(0, str(ROOT / "etl"))
+        sys.path.insert(0, str(ROOT / "legacy" / "etl"))
         from etl.ibm_adapter import normalize_ibm_csv
 
         df = load_dataset(ROOT / "data" / "Telco_customer_churn.csv").iloc[:20].copy()

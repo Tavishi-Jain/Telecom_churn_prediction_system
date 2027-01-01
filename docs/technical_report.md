@@ -74,7 +74,6 @@ No Wald confidence intervals or SHAP claims are made.
 
 ## Known integration gaps
 
-- The legacy ETL schema represents a different synthetic dataset and must be migrated to the canonical sample schema.
-- PostgreSQL loading is not currently verified for this workbook.
-- Tableau is CSV-based in the existing workbook.
-- The legacy notebook contains historical unsupported metrics and must not be used as a benchmark until rebuilt.
+- The prior ETL, SQL, dashboards, and exploratory notebook are archived under `../legacy/`; they do not feed the served model.
+- PostgreSQL loading and dashboard refresh are not verified or claimed.
+- The archived notebook's historical metrics are not a benchmark for this model.

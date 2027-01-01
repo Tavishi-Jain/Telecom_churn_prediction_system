@@ -26,7 +26,7 @@ Status:
 
 ## Streamlit
 
-`streamlit_app/app.py` now uses the canonical 19-field IBM schema.
+`../streamlit_app/app.py` uses the canonical IBM schema.
 
 Verified behavior:
 

@@ -25,7 +25,7 @@ Those fields are not present in the IBM workbook in the same form.
 Added:
 
 - `etl/etl/ibm_adapter.py`
-- `sql_script/04_ibm_telco_schema.sql`
+- `sql/04_ibm_telco_schema.sql`
 
 The adapter validates and normalizes the canonical IBM fields. The SQL file is additive and creates a smaller `ibm_telco` customer table without inventing unavailable mappings.
 

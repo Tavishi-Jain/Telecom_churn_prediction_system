@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from sklearn.model_selection import (
     cross_validate,
     train_test_split,
 )
+from sklearn import __version__ as sklearn_version
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -188,6 +190,8 @@ def main() -> None:
         "model_file": str(MODEL_PATH).replace("\\", "/"),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "framework": "scikit-learn",
+        "scikit_learn_version": sklearn_version,
+        "python_version": platform.python_version(),
         "selected_model": best_name,
         "model_selection": selection,
         "optimal_threshold": round(optimal_threshold, 6),

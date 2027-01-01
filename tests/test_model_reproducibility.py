@@ -5,6 +5,7 @@ import sys
 
 import joblib
 import pandas as pd
+import sklearn
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -52,6 +53,7 @@ class ModelReproducibilityTests(unittest.TestCase):
             (ROOT / "model_metadata.json").read_text(encoding="utf-8")
         )
 
+        self.assertEqual(metadata["scikit_learn_version"], sklearn.__version__)
         probabilities = pipeline.predict_proba(X.iloc[:20])[:, 1]
         predictions = pipeline.predict(X.iloc[:20])
 

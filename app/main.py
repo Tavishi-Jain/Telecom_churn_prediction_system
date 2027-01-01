@@ -16,11 +16,17 @@ Features
 
 import json
 import os
+import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent
+PARENT_DIR = BASE_DIR.parent
+if str(PARENT_DIR) not in sys.path:
+    sys.path.insert(0, str(PARENT_DIR))
 
 import joblib
 import numpy as np
@@ -39,39 +45,15 @@ from models import (
     ModelInfoResponse,
     PredictRawInput,
 )
+from telecom_features import FEATURE_COLUMNS
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Configuration
 # ──────────────────────────────────────────────────────────────────────────────
 
-BASE_DIR = Path(__file__).resolve().parent
-PARENT_DIR = BASE_DIR.parent
-
 MODEL_PATH = BASE_DIR / "telecom_churn_pipeline.joblib"
 METADATA_PATH = Path(os.getenv("METADATA_PATH", PARENT_DIR / "model_metadata.json"))
 RATE_LIMIT = os.getenv("RATE_LIMIT", "100/minute")
-
-FEATURE_ORDER = [
-    "Gender",
-    "Senior Citizen",
-    "Partner",
-    "Dependents",
-    "Phone Service",
-    "Multiple Lines",
-    "Internet Service",
-    "Online Security",
-    "Online Backup",
-    "Device Protection",
-    "Tech Support",
-    "Streaming TV",
-    "Streaming Movies",
-    "Contract",
-    "Paperless Billing",
-    "Payment Method",
-    "Tenure Months",
-    "Monthly Charges",
-    "Total Charges",
-]
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Global state (populated during lifespan)
@@ -205,7 +187,7 @@ def _now_iso() -> str:
 
 
 def _customer_to_df(customer: CustomerInput) -> pd.DataFrame:
-    return pd.DataFrame([customer.feature_row()], columns=FEATURE_ORDER)[FEATURE_ORDER]
+    return pd.DataFrame([customer.feature_row()], columns=FEATURE_COLUMNS)[FEATURE_COLUMNS]
 
 
 def _predict_single(customer: CustomerInput, idx: int = 0) -> ChurnResponse:
@@ -296,7 +278,7 @@ async def model_info(request: Request):
         model_version=meta.get("model_version", "unknown"),
         framework=meta.get("framework", "scikit-learn"),
         optimal_threshold=meta.get("optimal_threshold", 0.28),
-        features=meta.get("features", FEATURE_ORDER),
+        features=meta.get("features", FEATURE_COLUMNS),
         feature_importance=meta.get("feature_importance", {}),
         dataset_info=meta.get("dataset", {}),
         test_metrics=meta.get("test_metrics", {}),
@@ -399,7 +381,7 @@ async def predict_batch(request: Request, batch: BatchInput):
         version = _state["model_version"]
 
         rows = [c.feature_row() for c in batch.customers]
-        df = pd.DataFrame(rows, columns=FEATURE_ORDER)[FEATURE_ORDER]
+        df = pd.DataFrame(rows, columns=FEATURE_COLUMNS)[FEATURE_COLUMNS]
         probs = pipeline.predict_proba(df)[:, 1]
 
         predictions: list[ChurnResponse] = []

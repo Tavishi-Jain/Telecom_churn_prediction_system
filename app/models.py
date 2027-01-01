@@ -4,18 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-
-YES_NO = {"Yes", "No"}
-
-ALLOWED_SERVICES = {"Yes", "No", "No phone service", "No internet service"}
+from telecom_features import ALLOWED_CATEGORIES, validate_customer_feature_consistency
 
 
 class CustomerInput(BaseModel):
     """Canonical 19-feature customer input."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     gender: str = Field(alias="Gender")
     senior_citizen: str = Field(alias="Senior Citizen")
@@ -33,94 +30,28 @@ class CustomerInput(BaseModel):
     contract: str = Field(alias="Contract")
     paperless_billing: str = Field(alias="Paperless Billing")
     payment_method: str = Field(alias="Payment Method")
-    tenure_months: int = Field(alias="Tenure Months", ge=0)
-    monthly_charges: float = Field(alias="Monthly Charges", ge=0)
-    total_charges: float = Field(alias="Total Charges", ge=0)
+    tenure_months: int = Field(alias="Tenure Months", ge=0, strict=True)
+    monthly_charges: float = Field(alias="Monthly Charges", ge=0, allow_inf_nan=False)
+    total_charges: float = Field(alias="Total Charges", ge=0, allow_inf_nan=False)
 
-    @field_validator(
-        "senior_citizen",
-        "partner",
-        "dependents",
-        "phone_service",
-        "multiple_lines",
-        "internet_service",
-        "online_security",
-        "online_backup",
-        "device_protection",
-        "tech_support",
-        "streaming_tv",
-        "streaming_movies",
-        "contract",
-        "paperless_billing",
-        "payment_method",
-        mode="before",
-    )
+    @field_validator("*", mode="before")
     @classmethod
-    def normalize_text(cls, value: Any) -> str:
-        return str(value).strip()
+    def validate_category(cls, value: Any, info: ValidationInfo) -> Any:
+        feature = cls.model_fields[info.field_name].alias
+        if feature not in ALLOWED_CATEGORIES:
+            return value
 
-    @field_validator("gender")
-    @classmethod
-    def normalize_gender(cls, value: Any) -> str:
-        normalized = str(value).strip().capitalize()
-        if normalized not in {"Male", "Female"}:
-            raise ValueError("Gender must be Male or Female")
+        normalized = str(value).strip()
+        if feature == "Gender":
+            normalized = normalized.capitalize()
+        if normalized not in ALLOWED_CATEGORIES[feature]:
+            raise ValueError(f"Invalid {feature} value")
         return normalized
 
-    @field_validator("senior_citizen", "partner", "dependents", "phone_service", "paperless_billing")
-    @classmethod
-    def validate_yes_no(cls, value: str) -> str:
-        if value not in YES_NO:
-            raise ValueError("Expected Yes or No")
-        return value
-
-    @field_validator("multiple_lines")
-    @classmethod
-    def validate_multiple_lines(cls, value: str) -> str:
-        if value not in {"Yes", "No", "No phone service"}:
-            raise ValueError("Invalid Multiple Lines value")
-        return value
-
-    @field_validator("internet_service")
-    @classmethod
-    def validate_internet_service(cls, value: str) -> str:
-        if value not in {"DSL", "Fiber optic", "No"}:
-            raise ValueError("Invalid Internet Service value")
-        return value
-
-    @field_validator(
-        "online_security",
-        "online_backup",
-        "device_protection",
-        "tech_support",
-        "streaming_tv",
-        "streaming_movies",
-    )
-    @classmethod
-    def validate_internet_addons(cls, value: str) -> str:
-        if value not in ALLOWED_SERVICES:
-            raise ValueError("Invalid internet-service option")
-        return value
-
-    @field_validator("contract")
-    @classmethod
-    def validate_contract(cls, value: str) -> str:
-        if value not in {"Month-to-month", "One year", "Two year"}:
-            raise ValueError("Invalid Contract value")
-        return value
-
-    @field_validator("payment_method")
-    @classmethod
-    def validate_payment(cls, value: str) -> str:
-        allowed = {
-            "Electronic check",
-            "Mailed check",
-            "Bank transfer (automatic)",
-            "Credit card (automatic)",
-        }
-        if value not in allowed:
-            raise ValueError("Invalid Payment Method value")
-        return value
+    @model_validator(mode="after")
+    def validate_service_combinations(self) -> CustomerInput:
+        validate_customer_feature_consistency(self.feature_row())
+        return self
 
     def feature_row(self) -> dict[str, Any]:
         return {
